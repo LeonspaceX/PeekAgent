@@ -8,8 +8,10 @@ import os
 import re
 import subprocess
 import threading
+import time
 import uuid
 import xml.etree.ElementTree as ET
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from urllib.parse import urlparse
 from typing import Any
@@ -369,7 +371,7 @@ class ToolRuntime:
             if call.tool_name == "background":
                 return self._background(call.payload, session_id)
             if call.tool_name == "capture":
-                return self._capture(session_id)
+                return self._capture(session_id, call.payload.get("include_self", False))
             if call.tool_name == "web-fetch":
                 return self._web_fetch(call.payload)
             if call.tool_name == "web-search":
@@ -645,17 +647,25 @@ class ToolRuntime:
             },
         )
 
-    def _capture(self, session_id: str | None) -> ToolResult:
+    def _capture(self, session_id: str | None, include_self: bool = False) -> ToolResult:
         import mss
         from src.chat_manager import ATTACHMENTS_DIR
 
         attach_dir = ATTACHMENTS_DIR / session_id if session_id else ATTACHMENTS_DIR / "tool-temp"
         attach_dir.mkdir(parents=True, exist_ok=True)
         capture_path = attach_dir / f"capture_{uuid.uuid4().hex[:12]}.png"
-        with mss.mss() as sct:
-            sct.shot(output=str(capture_path))
+        with ExitStack() as stack:
+            # None: no own window was on screen, so there was nothing to exclude.
+            excluded = None
+            if not include_self:
+                excluded = stack.enter_context(_self_windows_excluded_from_capture())
+            with mss.mss() as sct:
+                sct.shot(output=str(capture_path))
         detail = "截图成功！"
-        content = self._success_content(f"截图已保存：{capture_path}")
+        text = f"截图已保存：{capture_path}"
+        if excluded is False:
+            text += "\n未能排除 PeekAgent 自身窗口，截图可能包含它。"
+        content = self._success_content(text)
         return ToolResult("capture", "success", detail, content, attachments=[str(capture_path)])
 
     def _web_fetch(self, payload: dict[str, str]) -> ToolResult:
@@ -937,6 +947,77 @@ class ToolRuntime:
         if not path.is_absolute():
             path = BASE_DIR / path
         return path.resolve()
+
+
+_WDA_NONE = 0x00000000
+_WDA_EXCLUDEFROMCAPTURE = 0x00000011
+# Unmeasured margin on top of DwmFlush() for DWM to recompose without the window.
+_CAPTURE_EXCLUSION_SETTLE_SECONDS = 0.12
+
+
+def _visible_own_window_handles() -> list[int]:
+    """Return the visible top-level HWNDs owned by the current process."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    process_id = os.getpid()
+    handles: list[int] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def collect(hwnd, _lparam):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == process_id and user32.IsWindowVisible(hwnd):
+            handles.append(hwnd)
+        return True
+
+    user32.EnumWindows(collect, 0)
+    return handles
+
+
+@contextmanager
+def _self_windows_excluded_from_capture():
+    """Hide PeekAgent's own windows from screen capture while the block runs.
+
+    Yields True when the windows were excluded, False when they exist but could
+    not be excluded, and None when no own window is on screen.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    if not hasattr(ctypes, "windll"):
+        yield None
+        return
+    user32 = ctypes.windll.user32
+    set_affinity = user32.SetWindowDisplayAffinity
+    set_affinity.argtypes = (wintypes.HWND, wintypes.DWORD)
+    set_affinity.restype = wintypes.BOOL
+    get_affinity = user32.GetWindowDisplayAffinity
+    get_affinity.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    get_affinity.restype = wintypes.BOOL
+
+    windows = _visible_own_window_handles()
+    if not windows:
+        yield None
+        return
+    changed: list[tuple[int, int]] = []
+    try:
+        for hwnd in windows:
+            previous = wintypes.DWORD()
+            if not get_affinity(hwnd, ctypes.byref(previous)) or previous.value == _WDA_EXCLUDEFROMCAPTURE:
+                continue
+            if set_affinity(hwnd, _WDA_EXCLUDEFROMCAPTURE):
+                changed.append((hwnd, previous.value))
+        if changed:
+            ctypes.windll.dwmapi.DwmFlush()
+            time.sleep(_CAPTURE_EXCLUSION_SETTLE_SECONDS)
+        yield bool(changed)
+    finally:
+        for hwnd, previous in changed:
+            set_affinity(hwnd, previous or _WDA_NONE)
+        if changed:
+            ctypes.windll.dwmapi.DwmFlush()
 
 
 class ToolExecutionWorker(QThread):

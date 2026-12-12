@@ -135,7 +135,8 @@ class ToolParser:
         tool_name = node.tag.lower()
 
         if tool_name == "capture":
-            return {}
+            include_self = (node.get("include_self") or "false").strip().lower()
+            return {"include_self": include_self == "true"}
 
         if tool_name == "read":
             path = (node.get("path") or (node.text or "")).strip()

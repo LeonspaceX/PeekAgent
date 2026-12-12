@@ -244,6 +244,7 @@ new snippet 2
 
 规则：
 
+- `include_self` 可选，默认为 `false`，此时 PeekAgent 自身窗口不会出现在截图中。只有当用户明确要求查看 PeekAgent 自己的窗口或对话界面时，才传入 `include_self="true"`。
 - 截图结果会作为图片继续传入上下文。
 - 避免连续重复截图。
 

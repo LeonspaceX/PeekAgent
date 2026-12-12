@@ -1131,7 +1131,9 @@ class MainWindow(QWidget):
                 return "\n".join(call.payload.get("paths", []))
             return str(call.payload.get("text", ""))
         if call.tool_name == "capture":
-            return "截取当前整个屏幕。"
+            if call.payload.get("include_self"):
+                return "截取当前整个屏幕（包含 PeekAgent 自身窗口）。"
+            return "截取当前整个屏幕（已排除 PeekAgent 自身窗口）。"
         return f"{call.display_name}\n该工具尚未定义详情格式。"
 
     def _maybe_generate_title(self):

@@ -81,7 +81,7 @@ PeekAgent 当前支持三类端点：
 - `search`：在文件或目录中搜索文本
 - `write` / `add` / `replace`：写入、追加、精确替换文件内容
 - `command`：在 PowerShell 中执行命令
-- `capture`：截图当前屏幕
+- `capture`：截图当前屏幕，默认排除 PeekAgent 自身窗口
 - `web-search`：通过 Tavily 搜索网页结果
 - `web-fetch`：抓取网页正文并转换为 Markdown
 - `clipboard`：写入文本或文件列表到系统剪贴板
