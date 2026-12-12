@@ -1075,12 +1075,17 @@ let _streamStartedAt = 0;
 let _streamToolFilterBuffer = '';
 let _streamInsideToolMarkup = false;
 let _streamSourceFinished = false;
+let _streamFinishDeadline = 0;
 let _streamLineText = '';
 let _streamFenceMarker = null;
 let _streamFollowScroll = true;
 let _streamLastScrollAt = 0;
 
 const STREAM_FRAME_MS = 16;
+// The shown text may trail the received text by at most this many ticks.
+const STREAM_MAX_TICKS_BEHIND = 30;
+// Once the model is done, whatever is still unshown appears within this window.
+const STREAM_FINISH_DRAIN_MS = 400;
 const STREAM_INITIAL_BUFFER = 12;
 const STREAM_INITIAL_WAIT_MS = 120;
 const STREAM_MARKDOWN_PREVIEW_MS = 150;
@@ -1135,9 +1140,18 @@ function takeStreamGraphemes(text, count) {
   return text.slice(0, end);
 }
 
-function streamChunkSize() {
+function streamChunkSize(backlog) {
   // Typewriter mode: one grapheme per tick, never a batch of characters.
-  return 1;
+  if (backlog <= STREAM_MAX_TICKS_BEHIND) {
+    return 1;
+  }
+  if (!_streamSourceFinished) {
+    // Behind: take a proportional share per tick so the lag stops growing.
+    return Math.ceil(backlog / STREAM_MAX_TICKS_BEHIND);
+  }
+  // Source finished: show a growing share per tick so the rest lands by the deadline.
+  const remaining = Math.max(_streamFinishDeadline - Date.now(), STREAM_FRAME_MS);
+  return Math.ceil(backlog * STREAM_FRAME_MS / remaining);
 }
 
 function pendingTagPrefixLength(text, tag) {
@@ -1339,7 +1353,7 @@ function scheduleStreamTick() {
 
     const chunk = takeStreamGraphemes(
       _streamReceivedText.slice(_streamShownOffset),
-      streamChunkSize()
+      streamChunkSize(backlog)
     );
     if (!chunk) {
       return;
@@ -1383,6 +1397,7 @@ function startStream(index) {
   _streamToolFilterBuffer = '';
   _streamInsideToolMarkup = false;
   _streamSourceFinished = false;
+  _streamFinishDeadline = 0;
   _streamLineText = '';
   _streamFenceMarker = null;
   _streamFollowScroll = isNearBottom();
@@ -1451,6 +1466,7 @@ function completeStream() {
   _streamToolFilterBuffer = '';
   _streamInsideToolMarkup = false;
   _streamSourceFinished = false;
+  _streamFinishDeadline = 0;
   _streamLineText = '';
   _streamFenceMarker = null;
   _streamIndex = -1;
@@ -1461,6 +1477,7 @@ function finishStream() {
     return;
   }
   _streamSourceFinished = true;
+  _streamFinishDeadline = Date.now() + STREAM_FINISH_DRAIN_MS;
   if (_streamShownOffset < _streamReceivedText.length) {
     scheduleStreamTick();
   } else {
